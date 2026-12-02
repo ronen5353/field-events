@@ -1,0 +1,10 @@
+[project]
+name = "field-events-contracts"
+version = "0.1.0"
+description = "Wire contracts shared by the agent and the central server"
+requires-python = ">=3.13"
+dependencies = ["pydantic>=2.10"]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
