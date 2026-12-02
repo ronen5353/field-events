@@ -164,3 +164,8 @@ real flow.
   only, so an FK error isn't silently reported as a duplicate.
 * Windows `localhost` → IPv6 first → ~2 s delay per request → service-to-service URLs use `127.0.0.1`.
 * TypeScript discriminated union with a union-typed `type` field broke narrowing → one member per type.
+* Server Docker image: `apt-get autoremove` (after removing curl) also removed `libgssapi-krb5-2`, which the
+  ODBC driver needs but does not declare → "Can't open lib … file not found" at startup. Found with `ldd`;
+  the library is now installed explicitly.
+* The first version notified users *after* commit from memory — a crash in between lost the
+  notification. Replaced by a transactional outbox table (same pattern as the agent).
