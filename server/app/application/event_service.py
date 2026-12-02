@@ -182,6 +182,12 @@ def list_notes(uow_factory: UowFactory, actor: Actor, event_id: UUID) -> list[No
         return uow.events.list_notes(event_id)
 
 
+def display_names(uow_factory: UowFactory, user_ids: set[int | None]) -> dict[int, str]:
+    """Names for ids already visible to the caller (authors, assignees) - not a user directory."""
+    with uow_factory() as uow:
+        return uow.users.display_names({u for u in user_ids if u is not None})
+
+
 def actions_for(record: EventRecord, actor: Actor) -> list[EventAction]:
     if actor.role is Role.TECHNICIAN and record.event.assigned_technician_id != actor.user_id:
         return []

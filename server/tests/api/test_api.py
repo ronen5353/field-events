@@ -202,6 +202,11 @@ def test_role_and_lifecycle_enforced_on_server(client):
     assert [(h["action"], h["to_status"]) for h in history] == [
         ("create", "new"), ("assign", "assigned"), ("start", "in_progress")]
     assert history[-1]["changed_by"] == int(t1["_id"])
+    assert (history[-1]["changed_by_name"], history[1]["technician_name"]) == ("T1", "T1")
+
+    client.post(f"/api/events/{eid}/notes", headers=hdr(disp), json={"body": "Call me"})
+    [note] = client.get(f"/api/events/{eid}/notes", headers=hdr(t1)).json()
+    assert note["author_name"] == "DISP"  # technician sees the dispatcher's name, not an id
 
 
 def test_assign_to_unknown_or_non_technician_is_404(client):

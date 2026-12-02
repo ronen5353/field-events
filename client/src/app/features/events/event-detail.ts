@@ -71,7 +71,7 @@ import { PriorityBadge, StatusBadge } from '../../shared/badges';
         <section class="card">
           <h3>Notes</h3>
           @for (n of notes(); track n.id) {
-            <div class="note"><strong>{{ name(n.author_id) }}</strong> <span class="muted">{{ n.created_at | date: 'short' }}</span><p>{{ n.body }}</p></div>
+            <div class="note"><strong>{{ n.author_name ?? name(n.author_id) }}</strong> <span class="muted">{{ n.created_at | date: 'short' }}</span><p>{{ n.body }}</p></div>
           } @empty { <p class="muted">No notes yet.</p> }
           @if (!['closed', 'cancelled'].includes(e.status)) {
             <form (ngSubmit)="addNote()" class="row">
@@ -89,9 +89,9 @@ import { PriorityBadge, StatusBadge } from '../../shared/badges';
               @for (h of history(); track $index) {
                 <tr>
                   <td>{{ h.changed_at | date: 'HH:mm:ss dd/MM' }}</td>
-                  <td>{{ text(h.action) }}@if (h.technician_id && (h.action === 'assign' || h.action === 'transfer')) { → {{ name(h.technician_id) }} }</td>
+                  <td>{{ text(h.action) }}@if (h.technician_id && (h.action === 'assign' || h.action === 'transfer')) { → {{ h.technician_name ?? name(h.technician_id) }} }</td>
                   <td>{{ h.from_status ? text(h.from_status) + ' → ' : '' }}{{ text(h.to_status) }}</td>
-                  <td>{{ h.changed_by ? name(h.changed_by) : 'system (agent)' }}</td>
+                  <td>{{ h.changed_by ? (h.changed_by_name ?? name(h.changed_by)) : 'system (agent)' }}</td>
                   <td class="muted">{{ h.reason ?? '' }}</td>
                 </tr>
               }

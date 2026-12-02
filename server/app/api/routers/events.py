@@ -25,7 +25,14 @@ def get_event(event_id: UUID, actor: ActorDep, c: ContainerDep) -> EventOut:
 @router.get("/{event_id}/history", response_model=list[HistoryOut])
 def get_history(event_id: UUID, actor: ActorDep, c: ContainerDep) -> list[HistoryOut]:
     r = svc.get_event(c.uow_factory, actor, event_id)
-    return [HistoryOut(**{f: getattr(h, f) for f in HistoryOut.model_fields}) for h in r.event.history]
+    names = svc.display_names(c.uow_factory, {h.changed_by for h in r.event.history} |
+                              {h.technician_id for h in r.event.history})
+    return [
+        HistoryOut(action=h.action, from_status=h.from_status, to_status=h.to_status, changed_by=h.changed_by,
+                   changed_by_name=names.get(h.changed_by), changed_at=h.changed_at, technician_id=h.technician_id,
+                   technician_name=names.get(h.technician_id), reason=h.reason)
+        for h in r.event.history
+    ]
 
 
 @router.post("/{event_id}/actions", response_model=EventOut)
@@ -48,13 +55,16 @@ def set_priority(event_id: UUID, body: PriorityIn, actor: DispatcherDep, c: Cont
 
 @router.get("/{event_id}/notes", response_model=list[NoteOut])
 def list_notes(event_id: UUID, actor: ActorDep, c: ContainerDep) -> list[NoteOut]:
-    return [NoteOut.from_note(n) for n in svc.list_notes(c.uow_factory, actor, event_id)]
+    notes = svc.list_notes(c.uow_factory, actor, event_id)
+    names = svc.display_names(c.uow_factory, {n.author_id for n in notes})
+    return [NoteOut.from_note(n, names) for n in notes]
 
 
 @router.post("/{event_id}/notes", response_model=NoteOut, status_code=status.HTTP_201_CREATED)
 def add_note(event_id: UUID, body: NoteIn, actor: ActorDep, c: ContainerDep) -> NoteOut:
     """Technician -> dispatcher update (or dispatcher -> technician). Notifies the other side."""
-    return NoteOut.from_note(svc.add_note(c.uow_factory, c.hub, event_id=event_id, actor=actor, body=body.body))
+    note = svc.add_note(c.uow_factory, c.hub, event_id=event_id, actor=actor, body=body.body)
+    return NoteOut.from_note(note, svc.display_names(c.uow_factory, {note.author_id}))
 
 
 @router.post("/{event_id}/assignment-requests", status_code=status.HTTP_202_ACCEPTED)

@@ -44,14 +44,17 @@ export interface HistoryEntry {
   from_status: EventStatus | null;
   to_status: EventStatus;
   changed_by: number | null;
+  changed_by_name: string | null;
   changed_at: string;
   technician_id: number | null;
+  technician_name: string | null;
   reason: string | null;
 }
 
 export interface Note {
   id: number;
   author_id: number;
+  author_name: string | null;
   body: string;
   created_at: string;
 }

@@ -54,20 +54,24 @@ class HistoryOut(BaseModel):
     from_status: EventStatus | None
     to_status: EventStatus
     changed_by: int | None
+    changed_by_name: str | None = None
     changed_at: datetime
     technician_id: int | None
+    technician_name: str | None = None
     reason: str | None
 
 
 class NoteOut(BaseModel):
     id: int
     author_id: int
+    author_name: str | None = None
     body: str
     created_at: datetime
 
     @classmethod
-    def from_note(cls, n: Note) -> "NoteOut":
-        return cls(id=n.id, author_id=n.author_id, body=n.body, created_at=n.created_at)
+    def from_note(cls, n: Note, names: dict[int, str] | None = None) -> "NoteOut":
+        return cls(id=n.id, author_id=n.author_id, author_name=(names or {}).get(n.author_id), body=n.body,
+                   created_at=n.created_at)
 
 
 class ActionIn(BaseModel):

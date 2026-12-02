@@ -150,6 +150,12 @@ class SqlUserRepository:
         row = self._s.scalar(select(UserRow).where(UserRow.username == username))
         return _user(row) if row else None
 
+    def display_names(self, user_ids: set[int]) -> dict[int, str]:
+        if not user_ids:
+            return {}
+        rows = self._s.execute(select(UserRow.id, UserRow.display_name).where(UserRow.id.in_(user_ids)))
+        return {uid: name for uid, name in rows}
+
     def list_by_role(self, role: Role) -> list[User]:
         rows = self._s.scalars(select(UserRow).where(UserRow.role == role.value, UserRow.is_active).order_by(UserRow.id))
         return [_user(r) for r in rows]
