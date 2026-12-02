@@ -232,15 +232,26 @@ transfer from every allowed state, atomicity on failure, history chaining.
 
 ```mermaid
 flowchart TD
-    UC[Use case commits a change] --> P["hub.publish(Notification)<br/>(non-blocking, after commit)"]
-    P --> Q[asyncio queue]
-    Q --> R{For each recipient:<br/>open WebSocket?}
+    UC["Use case: change + uow.outbox.add(notification)"] --> TX[(ONE transaction<br/>events + history + notification_outbox)]
+    TX -->|after commit| W["hub.wake()"]
+    W --> H[Hub reads undelivered outbox rows<br/>also on startup and every 5 s]
+    H --> R{For each recipient:<br/>open WebSocket?}
+    R --> M[mark row delivered]
     R -->|yes| WS[Send over WebSocket<br/>UI updates instantly]
     R -->|no, and notification has push content| WP[Web Push to every stored<br/>subscription of the user]
     WP --> G{push service replies 404/410?}
     G -->|yes| DEL[delete subscription]
 ```
 
+* **Transactional outbox (no lost notifications):** a use case never sends anything itself. It adds
+  the notification to `notification_outbox` **in the same DB transaction** as the change. Rolled back
+  → nobody is told; committed → it *will* be delivered, even if the server crashes right after the
+  commit (the hub drains undelivered rows on startup). The unit of work wakes the hub after commit,
+  so latency stays in milliseconds. Delivery is at-least-once: messages mean "this changed — refresh",
+  and repeated pushes replace each other (same `tag`), so duplicates are harmless. A row that fails 5
+  times is parked (marked with its error) so it cannot block the queue. Ephemeral presence messages
+  skip the table on purpose — replaying a stale "tech went offline" after a restart would be wrong.
+  This is the same pattern the agent uses towards the server: both hops now have a durable outbox.
 * **How the server knows the mode:** presence = "the user has ≥ 1 open WebSocket". The
   `ConnectionManager` counts sockets per user (several tabs/devices are fine). Dead connections are
   detected by WebSocket ping/pong (uvicorn, 20 s), so a crashed laptop goes offline by itself.
@@ -276,9 +287,9 @@ was verified less extensively.
 * **Single server process:** connections and presence live in memory. Correct for one process.
   Scale-out: Redis pub/sub as the fan-out backplane + a Redis set for presence, behind the same
   `PresenceTracker` / hub interfaces.
-* **Commit → publish gap:** a crash between DB commit and publish loses that one notification (the
-  data is safe and visible on refresh). Production fix: a **transactional outbox table** written in
-  the same transaction and drained by the hub — the same pattern the agent already uses.
+* **Multiple server instances and the outbox:** today one hub per process reads the table. With several
+  instances, rows must be claimed atomically (`UPDATE … OUTPUT … WITH (UPDLOCK, READPAST)`) so two
+  instances don't deliver the same row, and fan-out needs the Redis backplane above.
 
 ---
 
@@ -392,7 +403,7 @@ assign/transfer row in `event_status_history` carries `technician_id`. Indexes: 
 | **Network agent ↔ server** | Same as "server down" from the agent's view. | No |
 | **Browser push service** | Push fails and is logged; realtime still works; subscription kept unless 404/410. | Notification only |
 | **Client offline / closed** | Push delivers when possible; on reopen the UI loads current state over REST. | No |
-| **Server crash between commit and notify** | That notification is lost; data is visible on refresh. (Fix: server-side outbox, §5.2) | Notification only |
+| **Server crash between commit and notify** | The notification is already a committed row in `notification_outbox`; the hub delivers it on restart (§5.1). | No |
 
 ---
 

@@ -1,7 +1,8 @@
 """What the application wants to tell users - independent of HOW it is delivered.
 
-Use cases build a Notification and hand it to a NotificationPublisher. The infrastructure decides
-per recipient whether it goes over the live WebSocket (user online) or Web Push (user offline).
+Use cases add a Notification to the unit of work's outbox (same DB transaction as the change).
+After commit, the notification hub delivers it: per recipient, over the live WebSocket (user online)
+or Web Push (user offline).
 """
 
 from dataclasses import dataclass, field
@@ -44,3 +45,23 @@ class Notification:
     audience: Audience
     data: dict[str, Any] = field(default_factory=dict)
     push: PushContent | None = None  # None = realtime only, never worth waking an offline user
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-safe form, stored in the notification outbox table."""
+        return {
+            "type": self.type,
+            "roles": sorted(r.value for r in self.audience.roles),
+            "user_ids": sorted(self.audience.user_ids),
+            "data": self.data,
+            "push": None if self.push is None else
+            {"title": self.push.title, "body": self.push.body, "url": self.push.url},
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Notification":
+        return cls(
+            type=d["type"],
+            audience=Audience(roles=frozenset(Role(r) for r in d["roles"]), user_ids=frozenset(d["user_ids"])),
+            data=d["data"],
+            push=PushContent(**d["push"]) if d.get("push") else None,
+        )

@@ -94,7 +94,7 @@ Also useful: Swagger UI at http://localhost:8000/docs (click **Authorize** and l
 ## Tests
 
 ```powershell
-cd server; uv run pytest      # 180 tests: state machine (full transition matrix) + API/notifications
+cd server; uv run pytest      # 183 tests: state machine (full transition matrix) + API/notifications/outbox
 cd agent;  uv run pytest      # 33 tests: HMAC, outbox durability, retry/backoff, dead letter, ingest API
 ```
 

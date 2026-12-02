@@ -145,6 +145,55 @@ def test_offline_dispatcher_gets_web_push_with_deep_link(client, push):
     assert [e for e, _ in push.sent] == ["https://push.example/ok"]
 
 
+def _outbox_rows(client):
+    from sqlalchemy import select
+
+    from app.infrastructure.db.orm import NotificationOutboxRow
+
+    from types import SimpleNamespace
+
+    with client.app_ref.state.container.uow_factory() as uow:
+        rows = uow._session.scalars(select(NotificationOutboxRow).order_by(NotificationOutboxRow.id))
+        return [SimpleNamespace(type=r.type, delivered_at=r.delivered_at) for r in rows]
+
+
+def test_notifications_are_written_in_the_same_transaction_and_marked_delivered(client):
+    client.post("/api/ingest/events", json=envelope(), headers=AGENT)
+    drain(client)
+    rows = _outbox_rows(client)
+    assert [r.type for r in rows] == ["event.created", "event.pool_changed"]
+    assert all(r.delivered_at is not None for r in rows)
+
+
+def test_rejected_change_stages_no_notification(client):
+    disp = login(client, "disp")
+    ev = envelope()
+    client.post("/api/ingest/events", json=ev, headers=AGENT)
+    before = len(_outbox_rows(client))
+    r = client.post(f"/api/events/{ev['event_id']}/actions", headers=hdr(disp), json={"action": "close"})
+    assert r.status_code == 409
+    assert len(_outbox_rows(client)) == before  # rolled back together with the (refused) change
+
+
+def test_notification_committed_before_a_crash_is_delivered_later(client, push):
+    """Simulates: change + outbox row committed, process died before delivering. On the next pass the
+    hub finds the undelivered row and delivers it."""
+    from app.application.notifications import Audience, Notification, PushContent
+
+    disp = login(client, "disp")
+    client.post("/api/push/subscriptions", headers=hdr(disp),
+                json={"endpoint": "https://push.example/ok", "keys": {"p256dh": "k", "auth": "a"}})
+    raw_uow = client.app_ref.state.container.hub._uow_factory  # no after_commit -> nobody is woken
+    with raw_uow() as uow:
+        uow.outbox.add(Notification("event.created", Audience.dispatchers(), {"id": "x"},
+                                    push=PushContent("Recovered", "after crash", "/dispatcher")))
+        uow.commit()
+    assert _outbox_rows(client)[-1].delivered_at is None
+    drain(client)
+    assert push.sent[-1][1]["notification"]["title"] == "Recovered"
+    assert _outbox_rows(client)[-1].delivered_at is not None
+
+
 def test_websocket_rejects_missing_or_bad_token(client):
     from starlette.websockets import WebSocketDisconnect
 

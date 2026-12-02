@@ -1,8 +1,10 @@
 """Event use cases. Each public function is one business transaction.
 
-Pattern for every command: load -> let the domain decide -> commit -> publish notifications.
-Notifications are published only AFTER commit, so nobody is told about a change that was rolled back.
-(Trade-off: a crash between commit and publish loses that notification - see ARCHITECTURE.md, "outbox".)
+Pattern for every command: load -> let the domain decide -> stage notifications in the outbox -> commit.
+The notifications are rows in the SAME transaction as the change (transactional outbox), so:
+  * a rolled-back change notifies nobody;
+  * a committed change is always notified, even if the process crashes right after the commit.
+The unit of work wakes the notification hub after commit; delivery happens off the request path.
 """
 
 from collections.abc import Callable
@@ -12,7 +14,7 @@ from field_events_contracts import EventEnvelope, IngestResult
 
 from app.application.errors import ConflictError, DuplicateError, NotFoundError
 from app.application.notifications import Audience, Notification, PushContent
-from app.application.ports import AssignmentRequest, EventRecord, Note, NotificationPublisher, UnitOfWork
+from app.application.ports import AssignmentRequest, EventRecord, Note, UnitOfWork
 from app.domain.enums import TERMINAL_STATUSES, EventAction, EventStatus, Priority, Role
 from app.domain.errors import InvalidTransitionError, PermissionDeniedError
 from app.domain.models import Actor, FieldEvent
@@ -41,7 +43,7 @@ def _url(role: Role, event_id: UUID) -> str:
 
 # ---------- commands ----------
 
-def ingest_event(uow_factory: UowFactory, publisher: NotificationPublisher, envelope: EventEnvelope) -> IngestResult:
+def ingest_event(uow_factory: UowFactory, envelope: EventEnvelope) -> IngestResult:
     """Called by the agent. Idempotent: the envelope's event_id is the primary key."""
     with uow_factory() as uow:
         if uow.events.get(envelope.event_id) is not None:
@@ -62,31 +64,30 @@ def ingest_event(uow_factory: UowFactory, publisher: NotificationPublisher, enve
             occurred_at=envelope.occurred_at,
             received_at=envelope.received_at,
         )
+        location = f" @ {event.location}" if event.location else ""
+        uow.outbox.add(Notification(
+            type="event.created",
+            audience=Audience.dispatchers(),
+            data=event_summary(event),
+            push=PushContent(
+                title=f"New event: {event.title}",
+                body=f"{event.priority.value.upper()} | {event.source_id}{location}",
+                url=_url(Role.DISPATCHER, event.id),
+            ),
+        ))
+        # Technicians' "available events" list updates live; realtime only - not worth waking anyone.
+        uow.outbox.add(Notification("event.pool_changed", Audience.technicians(), event_summary(event)))
         try:
             uow.commit()
         except DuplicateError:
             # Two deliveries of the same event raced past the get() above; the PK let exactly one win.
+            # The loser's outbox rows were rolled back with it, so dispatchers are notified once.
             return IngestResult(event_id=envelope.event_id, duplicate=True)
-
-    location = f" @ {event.location}" if event.location else ""
-    publisher.publish(Notification(
-        type="event.created",
-        audience=Audience.dispatchers(),
-        data=event_summary(event),
-        push=PushContent(
-            title=f"New event: {event.title}",
-            body=f"{event.priority.value.upper()} | {event.source_id}{location}",
-            url=_url(Role.DISPATCHER, event.id),
-        ),
-    ))
-    # Technicians' "available events" list updates live; realtime only - not worth waking anyone.
-    publisher.publish(Notification("event.pool_changed", Audience.technicians(), event_summary(event)))
     return IngestResult(event_id=event.id, duplicate=False)
 
 
 def perform_action(
     uow_factory: UowFactory,
-    publisher: NotificationPublisher,
     *,
     event_id: UUID,
     actor: Actor,
@@ -112,58 +113,52 @@ def perform_action(
             # Assigning a requester approves their request; everyone else's is rejected.
             uow.assignment_requests.resolve_for_event(
                 event_id, approved_technician=event.assigned_technician_id, decided_by=actor.user_id)
+            uow.outbox.add(Notification("event.pool_changed", Audience.technicians(), event_summary(event)))
+        for n in _notifications_for_action(event, action, actor, previous_technician, reason):
+            uow.outbox.add(n)
         uow.commit()
-        updated = uow.events.get(event_id)
-
-    for n in _notifications_for_action(event, action, actor, previous_technician, reason):
-        publisher.publish(n)
-    if from_status is EventStatus.NEW:
-        publisher.publish(Notification("event.pool_changed", Audience.technicians(), event_summary(event)))
-    return updated
+        return uow.events.get(event_id)
 
 
-def set_priority(uow_factory: UowFactory, publisher: NotificationPublisher, *, event_id: UUID, actor: Actor, priority: Priority) -> EventRecord:
+def set_priority(uow_factory: UowFactory, *, event_id: UUID, actor: Actor, priority: Priority) -> EventRecord:
     with uow_factory() as uow:
         record = _get_visible(uow, event_id, actor)
-        record.event.set_priority(priority, actor)
-        uow.events.save(record.event)
+        event = record.event
+        event.set_priority(priority, actor)
+        uow.events.save(event)
+        uow.outbox.add(Notification("event.updated", Audience.dispatchers(), event_summary(event)))
+        uow.outbox.add(Notification("event.updated", Audience.users(event.assigned_technician_id), event_summary(event)))
         uow.commit()
-        updated = uow.events.get(event_id)
-
-    publisher.publish(Notification("event.updated", Audience.dispatchers(), event_summary(updated.event)))
-    publisher.publish(Notification("event.updated", Audience.users(updated.event.assigned_technician_id), event_summary(updated.event)))
-    return updated
+        return uow.events.get(event_id)
 
 
-def add_note(uow_factory: UowFactory, publisher: NotificationPublisher, *, event_id: UUID, actor: Actor, body: str) -> Note:
+def add_note(uow_factory: UowFactory, *, event_id: UUID, actor: Actor, body: str) -> Note:
     with uow_factory() as uow:
         record = _get_visible(uow, event_id, actor)
-        if actor.role is Role.TECHNICIAN and record.event.assigned_technician_id != actor.user_id:
+        event = record.event
+        if actor.role is Role.TECHNICIAN and event.assigned_technician_id != actor.user_id:
             raise PermissionDeniedError("Only the assigned technician can add notes")
-        if record.event.status in TERMINAL_STATUSES:
+        if event.status in TERMINAL_STATUSES:
             raise PermissionDeniedError("Cannot add notes to a closed or cancelled event")
         note = uow.events.add_note(event_id, actor.user_id, body)
+
+        data = {"event": event_summary(event), "note": {"id": note.id, "author_id": note.author_id, "body": note.body}}
+        if actor.role is Role.TECHNICIAN:
+            uow.outbox.add(Notification(
+                "event.note_added", Audience.dispatchers(), data,
+                push=PushContent(f"Update on: {event.title}", body[:120], _url(Role.DISPATCHER, event.id)),
+            ))
+        else:
+            uow.outbox.add(Notification(
+                "event.note_added", Audience.users(event.assigned_technician_id), data,
+                push=PushContent(f"Dispatcher note: {event.title}", body[:120], _url(Role.TECHNICIAN, event.id)),
+            ))
+            uow.outbox.add(Notification("event.note_added", Audience.dispatchers(), data))
         uow.commit()
-
-    event = record.event
-    data = {"event": event_summary(event), "note": {"id": note.id, "author_id": note.author_id, "body": note.body}}
-    if actor.role is Role.TECHNICIAN:
-        publisher.publish(Notification(
-            "event.note_added", Audience.dispatchers(), data,
-            push=PushContent(f"Update on: {event.title}", body[:120], _url(Role.DISPATCHER, event.id)),
-        ))
-    else:
-        publisher.publish(Notification(
-            "event.note_added", Audience.users(event.assigned_technician_id), data,
-            push=PushContent(f"Dispatcher note: {event.title}", body[:120], _url(Role.TECHNICIAN, event.id)),
-        ))
-        publisher.publish(Notification("event.note_added", Audience.dispatchers(), data))
-    return note
+        return note
 
 
-def request_assignment(
-    uow_factory: UowFactory, publisher: NotificationPublisher, *, event_id: UUID, actor: Actor
-) -> AssignmentRequest:
+def request_assignment(uow_factory: UowFactory, *, event_id: UUID, actor: Actor) -> AssignmentRequest:
     """A technician asks to take a free (NEW) event.
 
     The request does NOT change the event: assignment stays a dispatcher decision, made through the
@@ -174,23 +169,21 @@ def request_assignment(
         raise PermissionDeniedError("Only technicians can request an event")
     with uow_factory() as uow:
         record = _get_visible(uow, event_id, actor)
-        if record.event.status is not EventStatus.NEW:
+        event = record.event
+        if event.status is not EventStatus.NEW:
             raise InvalidTransitionError("Only unassigned (new) events can be requested")
         if any(r.technician_id == actor.user_id for r in uow.assignment_requests.pending_for_event(event_id)):
             raise ConflictError("You already requested this event")
         request = uow.assignment_requests.add(event_id, actor.user_id)
-        names = uow.users.display_names({actor.user_id})
+        name = uow.users.display_names({actor.user_id}).get(actor.user_id, f"Technician #{actor.user_id}")
+        uow.outbox.add(Notification(
+            "event.assignment_requested", Audience.dispatchers(),
+            {"event": event_summary(event), "technician_id": actor.user_id, "technician_name": name},
+            push=PushContent(f"{name} asks to take: {event.title}", "Open the event to approve",
+                             _url(Role.DISPATCHER, event.id)),
+        ))
         uow.commit()
-
-    event = record.event
-    name = names.get(actor.user_id, f"Technician #{actor.user_id}")
-    publisher.publish(Notification(
-        "event.assignment_requested", Audience.dispatchers(),
-        {"event": event_summary(event), "technician_id": actor.user_id, "technician_name": name},
-        push=PushContent(f"{name} asks to take: {event.title}", "Open the event to approve",
-                         _url(Role.DISPATCHER, event.id)),
-    ))
-    return request
+        return request
 
 
 def list_assignment_requests(uow_factory: UowFactory, actor: Actor, event_id: UUID) -> list[AssignmentRequest]:

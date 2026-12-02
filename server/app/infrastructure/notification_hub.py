@@ -1,24 +1,40 @@
-"""Routes each Notification to the right channel per recipient.
+"""Delivers notifications, choosing the channel per recipient.
 
-    use case ──publish()──► asyncio.Queue ──worker──► online?  ── yes ─► WebSocket (instant, in-app)
-                                                             └─ no ──► Web Push   (OS notification)
+    use case: change + uow.outbox.add(n) ──one DB transaction──► commit ──after_commit──► hub.wake()
+                                                                                             │
+    worker: read undelivered outbox rows ─► for each recipient: online? ── yes ─► WebSocket (instant, in-app)
+                                         ─► mark row delivered                └─ no ──► Web Push (OS notification)
+
+Transactional outbox: a notification exists if and only if its change was committed. A crash after
+commit loses nothing - undelivered rows are picked up when the worker (re)starts. Delivery is
+at-least-once; messages mean "this changed, refresh", so a repeat is harmless (and a repeated push
+replaces the previous one thanks to the notification `tag`).
 
 The mode decision is made per recipient AT DELIVERY TIME, based on whether the WebSocket send
-actually reached them. So there is no stored "mode" that can go stale: closing the last tab
-switches that user to push for the very next notification, and reopening switches back.
+actually reached them. There is no stored "mode" that can go stale: closing the last tab switches
+that user to push for the very next notification, and reopening switches back.
 
-publish() only enqueues, so the HTTP request (e.g. the agent's ingest call) never waits for
-fan-out or for the push service.
+Ephemeral notifications (technician online/offline) skip the table via publish(): replaying a stale
+presence change after a restart would be wrong, and presence is rebuilt from live sockets anyway.
+
+Scaling note: one worker per process. With several server instances, rows must be claimed
+(e.g. UPDATE ... OUTPUT ... WITH (READPAST, UPDLOCK)) and fan-out goes through a Redis backplane.
 """
 
 import asyncio
 import logging
+import time
 
 from app.application.notifications import Notification
-from app.application.ports import PushSender, UnitOfWork
+from app.application.ports import PushSender
 from app.infrastructure.realtime.connection_manager import ConnectionManager
 
 log = logging.getLogger(__name__)
+
+MAX_ATTEMPTS = 5
+POLL_SECONDS = 5.0              # safety net if a wake-up is missed
+PURGE_EVERY_SECONDS = 3600
+KEEP_DELIVERED_SECONDS = 24 * 3600
 
 
 def push_payload(n: Notification) -> dict:
@@ -45,14 +61,20 @@ class NotificationHub:
         self._connections = connections
         self._uow_factory = uow_factory
         self._push = push_sender
-        self._queue: asyncio.Queue[Notification] | None = None
+        self._ephemeral: asyncio.Queue[Notification] | None = None
+        self._wake: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
+        self._lock: asyncio.Lock | None = None
+        self._last_purge = 0.0
 
     # --- lifecycle (called from FastAPI lifespan) ---
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
-        self._queue = asyncio.Queue()
+        self._ephemeral = asyncio.Queue()
+        self._wake = asyncio.Event()
+        self._lock = asyncio.Lock()
+        self._wake.set()  # deliver anything left over from before a restart
         self._task = asyncio.create_task(self._run(), name="notification-hub")
 
     async def stop(self) -> None:
@@ -61,29 +83,60 @@ class NotificationHub:
             await asyncio.gather(self._task, return_exceptions=True)
 
     async def drain(self) -> None:
-        """Wait until everything published so far is delivered (used by tests)."""
-        if self._queue:
-            await self._queue.join()
+        """Deliver everything committed/published so far (used by tests)."""
+        await self._drain_once()
 
-    # --- NotificationPublisher port ---
+    # --- called from request threads ---
+    def wake(self) -> None:
+        """after_commit hook of the unit of work: there may be new outbox rows."""
+        if self._loop is not None and self._wake is not None:
+            self._loop.call_soon_threadsafe(self._wake.set)
+
     def publish(self, notification: Notification) -> None:
-        if self._loop is None or self._queue is None:
+        """Ephemeral, not persisted (presence)."""
+        if self._loop is None or self._ephemeral is None:
             log.warning("notification hub not started, dropping %s", notification.type)
             return
-        # Use cases run in FastAPI's threadpool (sync DB code); hand over to the event loop thread-safely.
-        self._loop.call_soon_threadsafe(self._queue.put_nowait, notification)
+        self._loop.call_soon_threadsafe(self._ephemeral.put_nowait, notification)
+        self.wake()
 
     # --- worker ---
     async def _run(self) -> None:
-        assert self._queue is not None
+        assert self._wake is not None
         while True:
-            n = await self._queue.get()
             try:
-                await self._deliver(n)
-            except Exception:  # one bad notification must not kill the worker
-                log.exception("failed to deliver %s", n.type)
-            finally:
-                self._queue.task_done()
+                await asyncio.wait_for(self._wake.wait(), timeout=POLL_SECONDS)
+            except TimeoutError:
+                pass
+            self._wake.clear()  # cleared BEFORE reading, so a commit during the drain triggers another pass
+            try:
+                await self._drain_once()
+                await self._maybe_purge()
+            except Exception:  # e.g. DB unavailable: keep the worker alive, rows stay pending
+                log.exception("notification delivery pass failed")
+
+    async def _drain_once(self) -> None:
+        assert self._lock is not None and self._ephemeral is not None
+        async with self._lock:  # the worker and drain() never deliver the same rows concurrently
+            while not self._ephemeral.empty():
+                await self._safe_deliver(self._ephemeral.get_nowait())
+            while True:
+                batch = await asyncio.to_thread(self._pending)
+                if not batch:
+                    return
+                for outbox_id, n in batch:
+                    try:
+                        await self._deliver(n)
+                        await asyncio.to_thread(self._mark, outbox_id, None)
+                    except Exception as e:
+                        log.exception("failed to deliver outbox row %s (%s)", outbox_id, n.type)
+                        await asyncio.to_thread(self._mark, outbox_id, repr(e))
+
+    async def _safe_deliver(self, n: Notification) -> None:
+        try:
+            await self._deliver(n)
+        except Exception:
+            log.exception("failed to deliver ephemeral %s", n.type)
 
     async def _deliver(self, n: Notification) -> None:
         aud = n.audience
@@ -102,7 +155,31 @@ class NotificationHub:
             await asyncio.to_thread(self._push_to, offline, push_payload(n))
             log.info("%s -> web push to offline users %s", n.type, sorted(offline))
 
+    async def _maybe_purge(self) -> None:
+        if time.monotonic() - self._last_purge > PURGE_EVERY_SECONDS:
+            self._last_purge = time.monotonic()
+            await asyncio.to_thread(self._purge)
+
     # --- blocking helpers, run in a worker thread ---
+    def _pending(self) -> list[tuple[int, Notification]]:
+        with self._uow_factory() as uow:
+            return uow.outbox.pending()
+
+    def _mark(self, outbox_id: int, error: str | None) -> None:
+        with self._uow_factory() as uow:
+            if error is None:
+                uow.outbox.mark_delivered(outbox_id)
+            else:  # gives up after MAX_ATTEMPTS so one bad row can't block the rest forever
+                uow.outbox.mark_failed(outbox_id, error, max_attempts=MAX_ATTEMPTS)
+            uow.commit()
+
+    def _purge(self) -> None:
+        with self._uow_factory() as uow:
+            removed = uow.outbox.purge_delivered(KEEP_DELIVERED_SECONDS)
+            uow.commit()
+        if removed:
+            log.info("purged %d delivered outbox rows", removed)
+
     def _resolve_audience(self, n: Notification) -> set[int]:
         ids = set(n.audience.user_ids)
         if n.audience.roles:

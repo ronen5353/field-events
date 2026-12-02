@@ -48,14 +48,14 @@ def perform_action(event_id: UUID, body: ActionIn, actor: ActorDep, c: Container
     Role and ownership are checked by the domain state machine: 403 if not permitted,
     409 if the action is illegal from the current status.
     """
-    r = svc.perform_action(c.uow_factory, c.hub, event_id=event_id, actor=actor, action=body.action,
+    r = svc.perform_action(c.uow_factory, event_id=event_id, actor=actor, action=body.action,
                            technician_id=body.technician_id, reason=body.reason)
     return EventOut.from_record(r, svc.actions_for(r, actor))
 
 
 @router.put("/{event_id}/priority", response_model=EventOut)
 def set_priority(event_id: UUID, body: PriorityIn, actor: DispatcherDep, c: ContainerDep) -> EventOut:
-    r = svc.set_priority(c.uow_factory, c.hub, event_id=event_id, actor=actor, priority=body.priority)
+    r = svc.set_priority(c.uow_factory, event_id=event_id, actor=actor, priority=body.priority)
     return EventOut.from_record(r, svc.actions_for(r, actor))
 
 
@@ -69,7 +69,7 @@ def list_notes(event_id: UUID, actor: ActorDep, c: ContainerDep) -> list[NoteOut
 @router.post("/{event_id}/notes", response_model=NoteOut, status_code=status.HTTP_201_CREATED)
 def add_note(event_id: UUID, body: NoteIn, actor: ActorDep, c: ContainerDep) -> NoteOut:
     """Technician -> dispatcher update (or dispatcher -> technician). Notifies the other side."""
-    note = svc.add_note(c.uow_factory, c.hub, event_id=event_id, actor=actor, body=body.body)
+    note = svc.add_note(c.uow_factory, event_id=event_id, actor=actor, body=body.body)
     return NoteOut.from_note(note, svc.display_names(c.uow_factory, {note.author_id}))
 
 
@@ -77,7 +77,7 @@ def add_note(event_id: UUID, body: NoteIn, actor: ActorDep, c: ContainerDep) -> 
              status_code=status.HTTP_201_CREATED)
 def request_assignment(event_id: UUID, actor: TechnicianDep, c: ContainerDep) -> AssignmentRequestOut:
     """Technician asks to take a free (NEW) event. Dispatchers are notified; approval = assign."""
-    r = svc.request_assignment(c.uow_factory, c.hub, event_id=event_id, actor=actor)
+    r = svc.request_assignment(c.uow_factory, event_id=event_id, actor=actor)
     return AssignmentRequestOut.from_request(r, svc.display_names(c.uow_factory, {r.technician_id}))
 
 

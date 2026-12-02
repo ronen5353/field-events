@@ -1,14 +1,17 @@
 """SQLAlchemy implementations of the application ports + translation ORM rows <-> domain objects."""
 
-from datetime import datetime
+import json
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.application.errors import ConcurrencyError, DuplicateError
+from app.application.notifications import Notification
 from app.application.ports import AssignmentRequest, EventRecord, Note, PushSubscription, User
 from app.domain.enums import EventAction, EventStatus, Priority, Role
 from app.domain.models import FieldEvent, StatusChange
@@ -16,6 +19,7 @@ from app.infrastructure.db.orm import (
     AssignmentRequestRow,
     EventNoteRow,
     EventRow,
+    NotificationOutboxRow,
     PushSubscriptionRow,
     StatusHistoryRow,
     UserRow,
@@ -219,9 +223,42 @@ class SqlAssignmentRequestRepository:
             r.decided_by, r.decided_at = decided_by, now
 
 
+class SqlNotificationOutbox:
+    def __init__(self, session: Session):
+        self._s = session
+
+    def add(self, notification: Notification) -> None:
+        self._s.add(NotificationOutboxRow(type=notification.type, payload=json.dumps(notification.to_dict()),
+                                          created_at=utc_now()))
+
+    def pending(self, limit: int = 100) -> list[tuple[int, Notification]]:
+        rows = self._s.scalars(select(NotificationOutboxRow).where(NotificationOutboxRow.delivered_at.is_(None))
+                               .order_by(NotificationOutboxRow.id).limit(limit))
+        return [(r.id, Notification.from_dict(json.loads(r.payload))) for r in rows]
+
+    def mark_delivered(self, outbox_id: int) -> None:
+        self._s.execute(update(NotificationOutboxRow).where(NotificationOutboxRow.id == outbox_id)
+                        .values(delivered_at=utc_now()))
+
+    def mark_failed(self, outbox_id: int, error: str, *, max_attempts: int) -> None:
+        row = self._s.get(NotificationOutboxRow, outbox_id)
+        if row is None:
+            return
+        row.attempts += 1
+        row.last_error = error[:500]
+        if row.attempts >= max_attempts:  # poison row: stop retrying it, keep it for inspection
+            row.delivered_at = utc_now()
+
+    def purge_delivered(self, older_than_seconds: float) -> int:
+        cutoff = utc_now() - timedelta(seconds=older_than_seconds)
+        return self._s.execute(delete(NotificationOutboxRow).where(
+            NotificationOutboxRow.delivered_at.is_not(None), NotificationOutboxRow.delivered_at < cutoff)).rowcount
+
+
 class SqlUnitOfWork:
-    def __init__(self, session_factory):
+    def __init__(self, session_factory, *, after_commit: Callable[[], None] | None = None):
         self._session_factory = session_factory
+        self._after_commit = after_commit  # e.g. wake the notification hub
 
     def __enter__(self) -> "SqlUnitOfWork":
         self._session: Session = self._session_factory()
@@ -229,6 +266,7 @@ class SqlUnitOfWork:
         self.users = SqlUserRepository(self._session)
         self.push_subscriptions = SqlPushSubscriptionRepository(self._session)
         self.assignment_requests = SqlAssignmentRequestRepository(self._session)
+        self.outbox = SqlNotificationOutbox(self._session)
         return self
 
     def __exit__(self, *exc) -> None:
@@ -246,6 +284,8 @@ class SqlUnitOfWork:
         except StaleDataError as e:
             self._session.rollback()
             raise ConcurrencyError("The event was changed by someone else - reload and retry") from e
+        if self._after_commit is not None:
+            self._after_commit()
 
 
 def _is_unique_violation(e: IntegrityError) -> bool:

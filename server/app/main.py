@@ -35,12 +35,14 @@ def create_app(settings: Settings | None = None, *, push_sender: PushSender | No
 
     engine = build_engine(settings)
     session_factory = build_session_factory(engine)
-    uow_factory = lambda: SqlUnitOfWork(session_factory)  # noqa: E731
     if push_sender is None:
         key = settings.vapid_private_key.get_secret_value()
         push_sender = WebPushSender(private_key=key, subject=settings.vapid_subject) if key else NullPushSender()
     connections = ConnectionManager()
-    hub = NotificationHub(connections, uow_factory, push_sender)
+    # The hub reads/marks the outbox with a plain unit of work; request-scoped units of work wake the hub
+    # after every commit so staged notifications go out immediately.
+    hub = NotificationHub(connections, lambda: SqlUnitOfWork(session_factory), push_sender)
+    uow_factory = lambda: SqlUnitOfWork(session_factory, after_commit=hub.wake)  # noqa: E731
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

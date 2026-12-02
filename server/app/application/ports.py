@@ -89,6 +89,21 @@ class PushSubscriptionRepository(Protocol):
     def list_for_users(self, user_ids: set[UserId]) -> dict[UserId, list[PushSubscription]]: ...
 
 
+class NotificationOutbox(Protocol):
+    """Notifications stored in the SAME transaction as the change that caused them (transactional outbox).
+
+    If the transaction rolls back, nobody is notified; if the process crashes after commit, the rows are
+    still there and are delivered on restart. Delivery is at-least-once: clients treat messages as
+    "something changed, refresh", so a repeat is harmless.
+    """
+
+    def add(self, notification: Notification) -> None: ...
+    def pending(self, limit: int = 100) -> list[tuple[int, Notification]]: ...
+    def mark_delivered(self, outbox_id: int) -> None: ...
+    def mark_failed(self, outbox_id: int, error: str, *, max_attempts: int) -> None: ...
+    def purge_delivered(self, older_than_seconds: float) -> int: ...
+
+
 class UnitOfWork(Protocol):
     """One business transaction. Changes become visible only on commit()."""
 
@@ -96,6 +111,7 @@ class UnitOfWork(Protocol):
     users: UserRepository
     push_subscriptions: PushSubscriptionRepository
     assignment_requests: AssignmentRequestRepository
+    outbox: NotificationOutbox
 
     def __enter__(self) -> Self: ...
     def __exit__(self, *exc) -> None: ...
@@ -103,7 +119,9 @@ class UnitOfWork(Protocol):
 
 
 class NotificationPublisher(Protocol):
-    """Fire-and-forget hand-off. Must be safe to call from any thread and must never block the request."""
+    """Fire-and-forget hand-off for EPHEMERAL notifications that are not worth persisting
+    (e.g. technician online/offline - stale the moment it is replayed). Must be safe to call from
+    any thread and must never block the request. Business notifications go through the outbox."""
 
     def publish(self, notification: Notification) -> None: ...
 

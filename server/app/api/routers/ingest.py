@@ -21,7 +21,7 @@ def ingest(envelope: EventEnvelope, response: Response, c: ContainerDep) -> Inge
     Idempotent: re-sending the same event_id returns 200 + duplicate=true, so the agent can
     safely retry after a timeout without creating a second event.
     """
-    result = event_service.ingest_event(c.uow_factory, c.hub, envelope)
+    result = event_service.ingest_event(c.uow_factory, envelope)
     if result.duplicate:
         response.status_code = status.HTTP_200_OK
     return result
