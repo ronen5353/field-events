@@ -21,6 +21,10 @@ class Audience:
         return cls(roles=frozenset({Role.DISPATCHER}))
 
     @classmethod
+    def technicians(cls) -> "Audience":
+        return cls(roles=frozenset({Role.TECHNICIAN}))
+
+    @classmethod
     def users(cls, *ids: UserId | None) -> "Audience":
         return cls(user_ids=frozenset(i for i in ids if i is not None))
 

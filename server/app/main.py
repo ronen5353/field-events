@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.deps import Container
 from app.api.routers import auth, events, ingest, push, technicians, ws
-from app.application.errors import ConcurrencyError, NotFoundError
+from app.application.errors import ConflictError, NotFoundError
 from app.application.ports import PushSender
 from app.config import Settings, get_settings
 from app.domain.errors import DomainError, InvalidTransitionError, PermissionDeniedError, ValidationError
@@ -23,7 +23,7 @@ _ERROR_STATUS: list[tuple[type[DomainError], int]] = [
     (NotFoundError, status.HTTP_404_NOT_FOUND),
     (PermissionDeniedError, status.HTTP_403_FORBIDDEN),
     (InvalidTransitionError, status.HTTP_409_CONFLICT),
-    (ConcurrencyError, status.HTTP_409_CONFLICT),
+    (ConflictError, status.HTTP_409_CONFLICT),
     (ValidationError, status.HTTP_422_UNPROCESSABLE_CONTENT),
 ]
 

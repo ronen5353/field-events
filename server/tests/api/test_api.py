@@ -243,8 +243,36 @@ def test_technician_note_notifies_dispatcher(client):
     assert msg["data"]["note"]["body"] == "On site"
 
 
-def test_assignment_request_is_a_skeleton(client):
-    t1 = login(client, "t1")
-    ev = envelope()
+def test_technician_requests_free_event_and_dispatcher_approves(client):
+    disp, t1, t2 = login(client, "disp"), login(client, "t1"), login(client, "t2")
+    ev = envelope(title="Free job")
     client.post("/api/ingest/events", json=ev, headers=AGENT)
-    assert client.post(f"/api/events/{ev['event_id']}/assignment-requests", headers=hdr(t1)).status_code == 501
+    eid = ev["event_id"]
+    url = f"/api/events/{eid}/assignment-requests"
+
+    # technicians can browse free events and open one, but not act on it or add notes
+    assert [e["id"] for e in client.get("/api/events/available", headers=hdr(t1)).json()] == [eid]
+    assert client.get(f"/api/events/{eid}", headers=hdr(t1)).json()["allowed_actions"] == []
+    assert client.post(f"/api/events/{eid}/notes", headers=hdr(t1), json={"body": "x"}).status_code == 403
+
+    with client.websocket_connect("/ws", subprotocols=["bearer", disp["_token"]]) as ws:
+        ws.receive_json()
+        r = client.post(url, headers=hdr(t1))
+        assert r.status_code == 201 and r.json()["status"] == "pending"
+        msg = ws.receive_json()
+    assert msg["type"] == "event.assignment_requested"
+    assert (msg["data"]["technician_name"], msg["data"]["event"]["id"]) == ("T1", eid)
+
+    assert client.post(url, headers=hdr(t1)).status_code == 409        # already requested
+    assert client.post(url, headers=hdr(t2)).status_code == 201
+    assert client.post(url, headers=hdr(disp)).status_code == 403      # dispatchers don't request
+    assert client.get(url, headers=hdr(t1)).status_code == 403         # technicians don't review
+    assert [r["technician_name"] for r in client.get(url, headers=hdr(disp)).json()] == ["T1", "T2"]
+
+    # approval = the normal ASSIGN transition; it closes all pending requests in the same transaction
+    r = client.post(f"/api/events/{eid}/actions", headers=hdr(disp),
+                    json={"action": "assign", "technician_id": int(t1["_id"])})
+    assert r.json()["status"] == "assigned"
+    assert client.get(url, headers=hdr(disp)).json() == []
+    assert client.get("/api/events/available", headers=hdr(t2)).json() == []
+    assert client.post(url, headers=hdr(t2)).status_code == 404        # no longer free -> not visible to t2

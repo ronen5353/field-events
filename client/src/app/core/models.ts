@@ -59,6 +59,15 @@ export interface Note {
   created_at: string;
 }
 
+export interface AssignmentRequest {
+  id: number;
+  event_id: string;
+  technician_id: number;
+  technician_name: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at: string;
+}
+
 export interface Technician {
   id: number;
   username: string;
@@ -67,7 +76,7 @@ export interface Technician {
   active_event_count: number;
 }
 
-type EventMessageType = 'event.created' | 'event.updated' | 'event.assigned' | 'event.unassigned';
+type EventMessageType = 'event.created' | 'event.updated' | 'event.assigned' | 'event.unassigned' | 'event.pool_changed';
 // One union member per type (not one member with a union of types) so `m.type === ...` narrows correctly.
 type EventMessage = { [K in EventMessageType]: { type: K; data: EventSummary } }[EventMessageType];
 
@@ -76,6 +85,7 @@ export type RealtimeMessage =
   | { type: 'connected'; data: { user_id: number } }
   | EventMessage
   | { type: 'event.note_added'; data: { event: EventSummary; note: { id: number; author_id: number; body: string } } }
+  | { type: 'event.assignment_requested'; data: { event: EventSummary; technician_id: number; technician_name: string } }
   | { type: 'technician.presence'; data: { technician_id: number; online: boolean } }
   | { type: 'pong'; data?: unknown };
 
@@ -86,8 +96,10 @@ export function eventIdOf(m: RealtimeMessage): string | null {
     case 'event.updated':
     case 'event.assigned':
     case 'event.unassigned':
+    case 'event.pool_changed':
       return m.data.id;
     case 'event.note_added':
+    case 'event.assignment_requested':
       return m.data.event.id;
     default:
       return null;

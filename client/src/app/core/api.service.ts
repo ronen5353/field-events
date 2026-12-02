@@ -3,7 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
 import { API_URL } from './config';
-import { EventAction, FieldEvent, HistoryEntry, Note, Priority, Technician } from './models';
+import { AssignmentRequest, EventAction, FieldEvent, HistoryEntry, Note, Priority, Technician } from './models';
 
 /** Thin typed wrapper over the REST API. All authorization happens server side. */
 @Injectable({ providedIn: 'root' })
@@ -43,6 +43,18 @@ export class ApiService {
 
   addNote(id: string, body: string): Promise<Note> {
     return firstValueFrom(this.http.post<Note>(`${this.base}/events/${id}/notes`, { body }));
+  }
+
+  listAvailable(): Promise<FieldEvent[]> {
+    return firstValueFrom(this.http.get<FieldEvent[]>(`${this.base}/events/available`));
+  }
+
+  requestAssignment(id: string): Promise<AssignmentRequest> {
+    return firstValueFrom(this.http.post<AssignmentRequest>(`${this.base}/events/${id}/assignment-requests`, {}));
+  }
+
+  listAssignmentRequests(id: string): Promise<AssignmentRequest[]> {
+    return firstValueFrom(this.http.get<AssignmentRequest[]>(`${this.base}/events/${id}/assignment-requests`));
   }
 
   listTechnicians(): Promise<Technician[]> {

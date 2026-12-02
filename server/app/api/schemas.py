@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.application.ports import EventRecord, Note
+from app.application.ports import AssignmentRequest, EventRecord, Note
 from app.domain.enums import EventAction, EventStatus, Priority, Role
 
 
@@ -72,6 +72,20 @@ class NoteOut(BaseModel):
     def from_note(cls, n: Note, names: dict[int, str] | None = None) -> "NoteOut":
         return cls(id=n.id, author_id=n.author_id, author_name=(names or {}).get(n.author_id), body=n.body,
                    created_at=n.created_at)
+
+
+class AssignmentRequestOut(BaseModel):
+    id: int
+    event_id: UUID
+    technician_id: int
+    technician_name: str | None
+    status: str
+    created_at: datetime
+
+    @classmethod
+    def from_request(cls, r: AssignmentRequest, names: dict[int, str]) -> "AssignmentRequestOut":
+        return cls(id=r.id, event_id=r.event_id, technician_id=r.technician_id,
+                   technician_name=names.get(r.technician_id), status=r.status, created_at=r.created_at)
 
 
 class ActionIn(BaseModel):

@@ -9,10 +9,11 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.application.errors import ConcurrencyError, DuplicateError
-from app.application.ports import EventRecord, Note, PushSubscription, User
+from app.application.ports import AssignmentRequest, EventRecord, Note, PushSubscription, User
 from app.domain.enums import EventAction, EventStatus, Priority, Role
 from app.domain.models import FieldEvent, StatusChange
 from app.infrastructure.db.orm import (
+    AssignmentRequestRow,
     EventNoteRow,
     EventRow,
     PushSubscriptionRow,
@@ -188,6 +189,36 @@ class SqlPushSubscriptionRepository:
         return out
 
 
+def _request(r: AssignmentRequestRow) -> AssignmentRequest:
+    return AssignmentRequest(r.id, r.event_id, r.technician_id, r.status, r.created_at)
+
+
+class SqlAssignmentRequestRepository:
+    def __init__(self, session: Session):
+        self._s = session
+
+    def add(self, event_id: UUID, technician_id: int) -> AssignmentRequest:
+        row = AssignmentRequestRow(event_id=event_id, technician_id=technician_id, status="pending",
+                                   created_at=utc_now())
+        self._s.add(row)
+        self._s.flush()
+        return _request(row)
+
+    def pending_for_event(self, event_id: UUID) -> list[AssignmentRequest]:
+        rows = self._s.scalars(select(AssignmentRequestRow).where(
+            AssignmentRequestRow.event_id == event_id, AssignmentRequestRow.status == "pending",
+        ).order_by(AssignmentRequestRow.id))
+        return [_request(r) for r in rows]
+
+    def resolve_for_event(self, event_id: UUID, *, approved_technician: int | None, decided_by: int) -> None:
+        rows = self._s.scalars(select(AssignmentRequestRow).where(
+            AssignmentRequestRow.event_id == event_id, AssignmentRequestRow.status == "pending"))
+        now = utc_now()
+        for r in rows:
+            r.status = "approved" if r.technician_id == approved_technician else "rejected"
+            r.decided_by, r.decided_at = decided_by, now
+
+
 class SqlUnitOfWork:
     def __init__(self, session_factory):
         self._session_factory = session_factory
@@ -197,6 +228,7 @@ class SqlUnitOfWork:
         self.events = SqlEventRepository(self._session)
         self.users = SqlUserRepository(self._session)
         self.push_subscriptions = SqlPushSubscriptionRepository(self._session)
+        self.assignment_requests = SqlAssignmentRequestRepository(self._session)
         return self
 
     def __exit__(self, *exc) -> None:

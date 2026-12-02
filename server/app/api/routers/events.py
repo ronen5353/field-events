@@ -1,9 +1,9 @@
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, status
 
 from app.api.deps import ActorDep, ContainerDep, DispatcherDep, TechnicianDep
-from app.api.schemas import ActionIn, EventOut, HistoryOut, NoteIn, NoteOut, PriorityIn
+from app.api.schemas import ActionIn, AssignmentRequestOut, EventOut, HistoryOut, NoteIn, NoteOut, PriorityIn
 from app.application import event_service as svc
 
 router = APIRouter(prefix="/api/events", tags=["events"])
@@ -14,6 +14,12 @@ def list_events(actor: ActorDep, c: ContainerDep, include_closed: bool = False) 
     """Dispatcher: all events. Technician: only events assigned to them (filtered in the DB query)."""
     records = svc.list_events(c.uow_factory, actor, include_closed=include_closed)
     return [EventOut.from_record(r, svc.actions_for(r, actor)) for r in records]
+
+
+@router.get("/available", response_model=list[EventOut])
+def list_available(actor: TechnicianDep, c: ContainerDep) -> list[EventOut]:
+    """Free (unassigned) events a technician may request. Declared before /{event_id} so it matches first."""
+    return [EventOut.from_record(r, []) for r in svc.list_available(c.uow_factory, actor)]
 
 
 @router.get("/{event_id}", response_model=EventOut)
@@ -67,10 +73,17 @@ def add_note(event_id: UUID, body: NoteIn, actor: ActorDep, c: ContainerDep) -> 
     return NoteOut.from_note(note, svc.display_names(c.uow_factory, {note.author_id}))
 
 
-@router.post("/{event_id}/assignment-requests", status_code=status.HTTP_202_ACCEPTED)
-def request_assignment(event_id: UUID, actor: TechnicianDep, c: ContainerDep) -> None:
-    """SKELETON: technician asks to take a free (NEW) event. Returns 501 until implemented."""
-    try:
-        svc.request_assignment(c.uow_factory, c.hub, event_id=event_id, actor=actor)
-    except NotImplementedError as e:
-        raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, str(e)) from None
+@router.post("/{event_id}/assignment-requests", response_model=AssignmentRequestOut,
+             status_code=status.HTTP_201_CREATED)
+def request_assignment(event_id: UUID, actor: TechnicianDep, c: ContainerDep) -> AssignmentRequestOut:
+    """Technician asks to take a free (NEW) event. Dispatchers are notified; approval = assign."""
+    r = svc.request_assignment(c.uow_factory, c.hub, event_id=event_id, actor=actor)
+    return AssignmentRequestOut.from_request(r, svc.display_names(c.uow_factory, {r.technician_id}))
+
+
+@router.get("/{event_id}/assignment-requests", response_model=list[AssignmentRequestOut])
+def list_assignment_requests(event_id: UUID, actor: DispatcherDep, c: ContainerDep) -> list[AssignmentRequestOut]:
+    """Pending requests for an event (dispatcher)."""
+    requests = svc.list_assignment_requests(c.uow_factory, actor, event_id)
+    names = svc.display_names(c.uow_factory, {r.technician_id for r in requests})
+    return [AssignmentRequestOut.from_request(r, names) for r in requests]

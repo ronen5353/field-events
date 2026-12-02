@@ -1,7 +1,11 @@
 from app.domain.errors import DomainError
 
 
-class ConcurrencyError(DomainError):
+class ConflictError(DomainError):
+    """The request conflicts with the current state, e.g. a duplicate request (-> 409 Conflict)."""
+
+
+class ConcurrencyError(ConflictError):
     """Optimistic-lock failure: the row changed between load and save (-> 409 Conflict)."""
 
 

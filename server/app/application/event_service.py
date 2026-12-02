@@ -10,11 +10,11 @@ from uuid import UUID
 
 from field_events_contracts import EventEnvelope, IngestResult
 
-from app.application.errors import DuplicateError, NotFoundError
+from app.application.errors import ConflictError, DuplicateError, NotFoundError
 from app.application.notifications import Audience, Notification, PushContent
-from app.application.ports import EventRecord, Note, NotificationPublisher, UnitOfWork
+from app.application.ports import AssignmentRequest, EventRecord, Note, NotificationPublisher, UnitOfWork
 from app.domain.enums import TERMINAL_STATUSES, EventAction, EventStatus, Priority, Role
-from app.domain.errors import PermissionDeniedError
+from app.domain.errors import InvalidTransitionError, PermissionDeniedError
 from app.domain.models import Actor, FieldEvent
 from app.domain.state_machine import allowed_actions
 
@@ -79,6 +79,8 @@ def ingest_event(uow_factory: UowFactory, publisher: NotificationPublisher, enve
             url=_url(Role.DISPATCHER, event.id),
         ),
     ))
+    # Technicians' "available events" list updates live; realtime only - not worth waking anyone.
+    publisher.publish(Notification("event.pool_changed", Audience.technicians(), event_summary(event)))
     return IngestResult(event_id=event.id, duplicate=False)
 
 
@@ -102,13 +104,21 @@ def perform_action(
             if target is None or target.role is not Role.TECHNICIAN or not target.is_active:
                 raise NotFoundError(f"Technician {technician_id} not found")
 
+        from_status = event.status
         event.apply(action, actor, technician_id=technician_id, reason=reason)
         uow.events.save(event)
+        if from_status is EventStatus.NEW:
+            # The event left the "free" pool: close open requests in the same transaction.
+            # Assigning a requester approves their request; everyone else's is rejected.
+            uow.assignment_requests.resolve_for_event(
+                event_id, approved_technician=event.assigned_technician_id, decided_by=actor.user_id)
         uow.commit()
         updated = uow.events.get(event_id)
 
     for n in _notifications_for_action(event, action, actor, previous_technician, reason):
         publisher.publish(n)
+    if from_status is EventStatus.NEW:
+        publisher.publish(Notification("event.pool_changed", Audience.technicians(), event_summary(event)))
     return updated
 
 
@@ -128,6 +138,8 @@ def set_priority(uow_factory: UowFactory, publisher: NotificationPublisher, *, e
 def add_note(uow_factory: UowFactory, publisher: NotificationPublisher, *, event_id: UUID, actor: Actor, body: str) -> Note:
     with uow_factory() as uow:
         record = _get_visible(uow, event_id, actor)
+        if actor.role is Role.TECHNICIAN and record.event.assigned_technician_id != actor.user_id:
+            raise PermissionDeniedError("Only the assigned technician can add notes")
         if record.event.status in TERMINAL_STATUSES:
             raise PermissionDeniedError("Cannot add notes to a closed or cancelled event")
         note = uow.events.add_note(event_id, actor.user_id, body)
@@ -149,16 +161,50 @@ def add_note(uow_factory: UowFactory, publisher: NotificationPublisher, *, event
     return note
 
 
-def request_assignment(uow_factory: UowFactory, publisher: NotificationPublisher, *, event_id: UUID, actor: Actor) -> None:
-    """SKELETON. A technician asks to take an unassigned (NEW) event; a dispatcher approves via ASSIGN.
+def request_assignment(
+    uow_factory: UowFactory, publisher: NotificationPublisher, *, event_id: UUID, actor: Actor
+) -> AssignmentRequest:
+    """A technician asks to take a free (NEW) event.
 
-    Planned implementation:
-      1. load event, require status NEW and actor.role TECHNICIAN
-      2. insert into assignment_requests (event_id, technician_id, status='pending') - unique per pair
-      3. commit, then publish "event.assignment_requested" to dispatchers WITH push
-      4. dispatcher approval = perform_action(ASSIGN, technician_id=...) + mark request 'approved'
+    The request does NOT change the event: assignment stays a dispatcher decision, made through the
+    normal ASSIGN transition (which then resolves the requests - see perform_action). This keeps the
+    state machine the only place where lifecycle changes happen.
     """
-    raise NotImplementedError("Assignment requests are part of the skeleton - see docstring")
+    if actor.role is not Role.TECHNICIAN:
+        raise PermissionDeniedError("Only technicians can request an event")
+    with uow_factory() as uow:
+        record = _get_visible(uow, event_id, actor)
+        if record.event.status is not EventStatus.NEW:
+            raise InvalidTransitionError("Only unassigned (new) events can be requested")
+        if any(r.technician_id == actor.user_id for r in uow.assignment_requests.pending_for_event(event_id)):
+            raise ConflictError("You already requested this event")
+        request = uow.assignment_requests.add(event_id, actor.user_id)
+        names = uow.users.display_names({actor.user_id})
+        uow.commit()
+
+    event = record.event
+    name = names.get(actor.user_id, f"Technician #{actor.user_id}")
+    publisher.publish(Notification(
+        "event.assignment_requested", Audience.dispatchers(),
+        {"event": event_summary(event), "technician_id": actor.user_id, "technician_name": name},
+        push=PushContent(f"{name} asks to take: {event.title}", "Open the event to approve",
+                         _url(Role.DISPATCHER, event.id)),
+    ))
+    return request
+
+
+def list_assignment_requests(uow_factory: UowFactory, actor: Actor, event_id: UUID) -> list[AssignmentRequest]:
+    if actor.role is not Role.DISPATCHER:
+        raise PermissionDeniedError("Only dispatchers can review requests")
+    with uow_factory() as uow:
+        _get_visible(uow, event_id, actor)
+        return uow.assignment_requests.pending_for_event(event_id)
+
+
+def list_available(uow_factory: UowFactory, actor: Actor) -> list[EventRecord]:
+    """Free events a technician may request (status NEW, nobody assigned)."""
+    with uow_factory() as uow:
+        return uow.events.find(statuses={EventStatus.NEW})
 
 
 # ---------- queries ----------
@@ -197,11 +243,16 @@ def actions_for(record: EventRecord, actor: Actor) -> list[EventAction]:
 # ---------- helpers ----------
 
 def _get_visible(uow: UnitOfWork, event_id: UUID, actor: Actor) -> EventRecord:
+    """Visibility rule: dispatchers see everything; a technician sees events assigned to them, plus free
+    (NEW) events so they can read one before requesting it. Anything else is 404."""
     record = uow.events.get(event_id)
     if record is None:
         raise NotFoundError(f"Event {event_id} not found")
-    if actor.role is Role.TECHNICIAN and record.event.assigned_technician_id != actor.user_id:
-        raise NotFoundError(f"Event {event_id} not found")
+    if actor.role is Role.TECHNICIAN:
+        own = record.event.assigned_technician_id == actor.user_id
+        free = record.event.status is EventStatus.NEW
+        if not (own or free):
+            raise NotFoundError(f"Event {event_id} not found")
     return record
 
 

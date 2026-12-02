@@ -18,6 +18,9 @@ export class AlertsService {
         if (m.type === 'event.created') {
           this.toast.show(`New event: ${m.data.title}`, `${m.data.priority} · ${m.data.location ?? m.data.source_id}`,
             `/dispatcher/events/${m.data.id}`);
+        } else if (m.type === 'event.assignment_requested') {
+          this.toast.show(`${m.data.technician_name} asks to take`, m.data.event.title,
+            `/dispatcher/events/${m.data.event.id}`);
         } else if (m.type === 'event.note_added') {
           this.toast.show(`Update: ${m.data.event.title}`, m.data.note.body, `/dispatcher/events/${m.data.event.id}`);
         }

@@ -8,7 +8,7 @@ import { Router, RouterLink } from '@angular/router';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import {
-  ACTIONS_NEEDING_TECHNICIAN, EventAction, FieldEvent, HistoryEntry, Note, PRIORITIES, Priority, Technician, eventIdOf,
+  ACTIONS_NEEDING_TECHNICIAN, AssignmentRequest, EventAction, FieldEvent, HistoryEntry, Note, PRIORITIES, Priority, Technician, eventIdOf,
   label,
 } from '../../core/models';
 import { RealtimeService } from '../../core/realtime.service';
@@ -64,6 +64,23 @@ import { PriorityBadge, StatusBadge } from '../../shared/badges';
             }
           </div>
         }
+        @if (isDispatcher() && e.status === 'new' && requests().length) {
+          <div class="requests">
+            <strong>Requested by:</strong>
+            @for (r of requests(); track r.id) {
+              <span class="request">{{ r.technician_name }}
+                <button class="primary" [disabled]="busy()" (click)="approve(r.technician_id)">Approve</button>
+              </span>
+            }
+          </div>
+        }
+        @if (!isDispatcher() && e.status === 'new') {
+          <div class="actions">
+            <button class="primary" [disabled]="busy() || requestSent()" (click)="requestEvent()">
+              {{ requestSent() ? 'Requested ✓ — waiting for the dispatcher' : 'Request this event' }}
+            </button>
+          </div>
+        }
         @if (error()) { <p class="error">{{ error() }}</p> }
       </section>
 
@@ -73,7 +90,7 @@ import { PriorityBadge, StatusBadge } from '../../shared/badges';
           @for (n of notes(); track n.id) {
             <div class="note"><strong>{{ n.author_name ?? name(n.author_id) }}</strong> <span class="muted">{{ n.created_at | date: 'short' }}</span><p>{{ n.body }}</p></div>
           } @empty { <p class="muted">No notes yet.</p> }
-          @if (!['closed', 'cancelled'].includes(e.status)) {
+          @if (canAddNote()) {
             <form (ngSubmit)="addNote()" class="row">
               <input [(ngModel)]="noteBody" name="note" placeholder="Write an update…" maxlength="2000" required class="grow" />
               <button type="submit" [disabled]="!noteBody.trim() || busy()">Send</button>
@@ -100,7 +117,7 @@ import { PriorityBadge, StatusBadge } from '../../shared/badges';
         </section>
       </div>
     } @else if (notFound()) {
-      <p class="card">Event not found or not assigned to you.</p>
+      <p class="card">Event not found, or no longer available to you.</p>
     }
   `,
   styles: `
@@ -112,6 +129,8 @@ import { PriorityBadge, StatusBadge } from '../../shared/badges';
     .cols { display: grid; grid-template-columns: 1fr 1.4fr; gap: 16px; margin-top: 16px; align-items: start; }
     @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
     .note p { margin: 4px 0 12px; }
+    .requests { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 12px; }
+    .request { display: inline-flex; gap: 6px; align-items: center; }
     .grow { flex: 1; }
   `,
 })
@@ -129,10 +148,17 @@ export class EventDetail {
   readonly error = signal('');
   readonly busy = signal(false);
   readonly notFound = signal(false);
+  readonly requests = signal<AssignmentRequest[]>([]);
+  readonly requestSent = signal(false);
   readonly priorities = PRIORITIES;
 
   readonly isDispatcher = computed(() => this.auth.user()?.role === 'dispatcher');
   readonly home = computed(() => this.auth.homeFor(this.auth.user()?.role));
+  readonly canAddNote = computed(() => {
+    const e = this.event();
+    if (!e || ['closed', 'cancelled'].includes(e.status)) return false;
+    return this.isDispatcher() || e.assigned_technician_id === this.auth.user()?.id;
+  });
   readonly needsTechnician = computed(() =>
     (this.event()?.allowed_actions ?? []).some((a) => ACTIONS_NEEDING_TECHNICIAN.includes(a)),
   );
@@ -172,6 +198,7 @@ export class EventDetail {
       this.history.set(history);
       this.notes.set(notes);
       this.technicians.set(technicians);
+      this.requests.set(this.isDispatcher() && event.status === 'new' ? await this.api.listAssignmentRequests(id) : []);
       this.notFound.set(false);
     } catch (e) {
       if (e instanceof HttpErrorResponse && e.status === 404) {
@@ -194,6 +221,25 @@ export class EventDetail {
       this.reason = '';
       this.technicianId = null;
       this.history.set(await this.api.getHistory(e.id));
+    });
+  }
+
+  /** Approving a request is just the normal ASSIGN transition to that technician. */
+  async approve(technicianId: number): Promise<void> {
+    this.technicianId = technicianId;
+    await this.act('assign');
+  }
+
+  async requestEvent(): Promise<void> {
+    const e = this.event();
+    if (!e) return;
+    await this.run(async () => {
+      try {
+        await this.api.requestAssignment(e.id);
+      } catch (err) {
+        if (!(err instanceof HttpErrorResponse && err.status === 409)) throw err; // 409 = already requested
+      }
+      this.requestSent.set(true);
     });
   }
 

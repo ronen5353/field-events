@@ -52,6 +52,21 @@ class Note:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class AssignmentRequest:
+    id: int
+    event_id: UUID
+    technician_id: UserId
+    status: str  # pending | approved | rejected
+    created_at: datetime
+
+
+class AssignmentRequestRepository(Protocol):
+    def add(self, event_id: UUID, technician_id: UserId) -> AssignmentRequest: ...
+    def pending_for_event(self, event_id: UUID) -> list[AssignmentRequest]: ...
+    def resolve_for_event(self, event_id: UUID, *, approved_technician: UserId | None, decided_by: UserId) -> None: ...
+
+
 class EventRepository(Protocol):
     def get(self, event_id: UUID) -> EventRecord | None: ...
     def add(self, event: FieldEvent, *, external_id: str | None, occurred_at: datetime, received_at: datetime) -> None: ...
@@ -80,6 +95,7 @@ class UnitOfWork(Protocol):
     events: EventRepository
     users: UserRepository
     push_subscriptions: PushSubscriptionRepository
+    assignment_requests: AssignmentRequestRepository
 
     def __enter__(self) -> Self: ...
     def __exit__(self, *exc) -> None: ...

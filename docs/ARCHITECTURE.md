@@ -421,9 +421,17 @@ and the API tests swap in SQLite and a fake push sender.
 | Implemented and tested | Skeleton (structure, interfaces, stubs) |
 |---|---|
 | Source → agent (HMAC) → outbox → server → DB → dispatcher realtime + Web Push with deep link | MQTT source (`mqtt_stub.py`, documented plan) |
-| State machine + history + server-side authorization | Technician "request a free event" (`request_assignment` → 501; table exists) |
-| Assign / transfer / status changes / notes / priority with notifications | Server-side transactional outbox, Redis backplane (designed, §5.2) |
-| Presence (online/offline) dashboard | Offline mode for technicians (§10, design only) |
+| State machine + history + server-side authorization | Redis backplane for multi-instance (designed, §5.2) |
+| Assign / transfer / status changes / notes / priority with notifications | Offline mode for technicians (§10, design only) |
+| Presence (online/offline) dashboard | |
+| Technician requests a free event → dispatchers notified → approval is the normal ASSIGN (requests resolved in the same transaction) | |
+
+**Assignment requests — design note.** A request never changes the event: assignment stays a
+dispatcher decision made through the state machine's `assign`, which also closes all pending
+requests for that event in the same transaction (the assignee's → `approved`, others → `rejected`).
+Technicians may *view* free (`new`) events to decide, but cannot act on them or add notes; once the
+event is taken it disappears from their view (404). The "available" list updates live through a
+realtime-only `event.pool_changed` message to technicians.
 
 ---
 
