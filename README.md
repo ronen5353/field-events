@@ -108,6 +108,7 @@ Also useful: Swagger UI at http://localhost:8000/docs (click **Authorize** and l
 ```powershell
 cd server; uv run pytest      # 183 tests: state machine (full transition matrix) + API/notifications/outbox
 cd agent;  uv run pytest      # 33 tests: HMAC, outbox durability, retry/backoff, dead letter, ingest API
+cd client; npx ng test --watch=false   # 22 tests: realtime reconnect/resync, auth interceptor, guards, message routing
 ```
 
 The server API tests run on in-memory SQLite and include the notification routing: an online
