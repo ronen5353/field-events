@@ -1,0 +1,11 @@
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+**/dist
+**/.angular
+**/*.sqlite3*
+**/.env
+agent/sources.json
+.git
+docs

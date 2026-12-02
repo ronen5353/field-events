@@ -23,7 +23,19 @@ docs/        ARCHITECTURE.md
 | Microsoft ODBC Driver 18 for SQL Server | Python ↔ SQL Server | `winget install Microsoft.msodbcsql.18` |
 | Node.js 20+ | Angular client | nodejs.org |
 
-## First-time setup
+## Quick start: everything in Docker
+
+Needs only Docker and Python/uv for the one-time secret generation.
+
+```powershell
+cd server; uv run python ../tools/dev_setup.py; cd ..    # secrets + config (git-ignored)
+docker compose --profile app up -d --build               # SQL Server + server + agent + client
+# open http://localhost:4200  (server creates the DB, migrates and seeds demo users on start)
+uv run --no-project python tools/simulator.py --title "Hello" --priority high
+docker compose --profile app down                         # stop (data and the agent outbox are kept in volumes)
+```
+
+## Local development setup (without containers for the apps)
 
 ```powershell
 # 1. secrets + config (writes git-ignored .env files, agent/sources.json, VAPID keys)
