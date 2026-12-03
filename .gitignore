@@ -1,5 +1,6 @@
 # Secrets
 .env
+deploy/
 *.pem
 vapid_*.key
 

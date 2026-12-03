@@ -1,7 +1,11 @@
 """Dev/ops commands.
 
-    uv run python -m app.cli init     # create database (if missing) + run migrations + seed demo users
-    uv run python -m app.cli seed     # seed demo users only
+    uv run python -m app.cli init      # local dev: create database (if missing) + migrations + demo users
+    uv run python -m app.cli migrate   # hosted (Azure SQL): migrations + demo users, NEVER creates a database
+    uv run python -m app.cli seed      # demo users only
+
+`migrate` exists because on Azure SQL a CREATE DATABASE from master creates a new (billable) database;
+the hosted database is created once in the portal, and the app only migrates it.
 """
 
 import sys
@@ -14,11 +18,13 @@ from app.infrastructure.db.orm import UserRow
 from app.infrastructure.db.session import build_engine, build_session_factory
 from app.infrastructure.security import hash_password
 
-# DEV ONLY demo accounts - documented in README. A real deployment provisions users via the IdP.
+# Demo accounts. Local defaults are documented in the README; a hosted deployment overrides the
+# passwords with DEMO_PASSWORD_DISPATCHER / DEMO_PASSWORD_TECHNICIAN so the public README does not
+# reveal them. A real deployment provisions users through the identity provider instead.
 DEMO_USERS = [
-    ("dispatcher", "Dana Dispatcher", Role.DISPATCHER, "Dispatch123!"),
-    ("tech1", "Tom Technician", Role.TECHNICIAN, "Tech123!"),
-    ("tech2", "Tali Technician", Role.TECHNICIAN, "Tech123!"),
+    ("dispatcher", "Dana Dispatcher", Role.DISPATCHER),
+    ("tech1", "Tom Technician", Role.TECHNICIAN),
+    ("tech2", "Tali Technician", Role.TECHNICIAN),
 ]
 
 
@@ -45,20 +51,28 @@ def migrate() -> None:
 
 
 def seed() -> None:
-    session_factory = build_session_factory(build_engine(get_settings()))
-    with session_factory() as s:
-        for username, name, role, password in DEMO_USERS:
-            if s.scalar(select(UserRow).where(UserRow.username == username)) is None:
-                s.add(UserRow(username=username, display_name=name, role=role.value,
-                              password_hash=hash_password(password)))
+    s = get_settings()
+    passwords = {
+        Role.DISPATCHER: s.demo_password_dispatcher.get_secret_value(),
+        Role.TECHNICIAN: s.demo_password_technician.get_secret_value(),
+    }
+    session_factory = build_session_factory(build_engine(s))
+    with session_factory() as session:
+        for username, name, role in DEMO_USERS:
+            if session.scalar(select(UserRow).where(UserRow.username == username)) is None:
+                session.add(UserRow(username=username, display_name=name, role=role.value,
+                                    password_hash=hash_password(passwords[role])))
                 print(f"seeded user {username} ({role.value})")
-        s.commit()
+        session.commit()
 
 
 def main(argv: list[str]) -> None:
     cmd = argv[1] if len(argv) > 1 else "init"
     if cmd == "init":
         create_database()
+        migrate()
+        seed()
+    elif cmd == "migrate":
         migrate()
         seed()
     elif cmd == "seed":

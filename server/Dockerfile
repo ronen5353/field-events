@@ -28,4 +28,6 @@ USER app
 EXPOSE 8000
 
 # Migrations + demo users are idempotent, so running them on every start is safe.
-CMD ["sh", "-c", "python -m app.cli init && uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000"]
+# DB_INIT_MODE: "init" (local compose: may create the database) | "migrate" (hosted: never creates one).
+# PORT: set by the hosting platform (Render); 8000 locally. --proxy-headers: TLS ends at the platform's proxy.
+CMD ["sh", "-c", "python -m app.cli ${DB_INIT_MODE:-init} && exec uvicorn app.main:create_app --factory --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]

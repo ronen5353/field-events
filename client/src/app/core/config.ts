@@ -1,3 +1,8 @@
-// Single place for backend addresses. In a deployed build these would come from the hosting environment.
-export const API_URL = 'http://localhost:8000';
-export const WS_URL = 'ws://localhost:8000/ws';
+// Backend address. Local runs use the default; a hosted build injects its own at build time:
+//   ng build --define "__API_URL__='https://<server-host>'"   (see the "build:vercel" npm script)
+// WebSocket URL is derived from it: http -> ws, https -> wss.
+declare const __API_URL__: string | undefined;
+
+export const API_URL: string =
+  (typeof __API_URL__ !== 'undefined' && __API_URL__ ? __API_URL__ : 'http://localhost:8000').replace(/\/+$/, '');
+export const WS_URL = API_URL.replace(/^http/, 'ws') + '/ws';

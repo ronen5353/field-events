@@ -115,6 +115,38 @@ The server API tests run on in-memory SQLite and include the notification routin
 dispatcher receives `event.created` over the WebSocket; an offline one gets a Web Push with the deep
 link; expired subscriptions are removed.
 
+## Hosted demo (free tiers)
+
+| Part | Where | Notes |
+|---|---|---|
+| UI | Vercel (`client/vercel.json`) | static Angular build; the server address is baked in at build time (`API_URL`) |
+| Server | Render free web service (`render.yaml`, `server/Dockerfile`) | sleeps after 15 min idle - the first request takes ~50 s to wake it |
+| Database | Azure SQL Database (free offer) | real SQL Server; created once in the portal, the app only migrates it (`DB_INIT_MODE=migrate`) |
+| Agent | your machine | the agent belongs next to the sources; it forwards to the hosted server |
+
+Running the agent locally against the hosted server is the intended topology (agent on site, server in
+the cloud). It also shows the outbox at work: while the free server is waking up, events wait in the
+agent's outbox and are delivered once it answers.
+
+Setup (one time):
+
+1. `cd server; uv run python ../tools/gen_deploy_env.py` → writes the git-ignored `deploy/render.env`
+   (secrets + demo passwords) and `deploy/agent.cloud.env`.
+2. **Azure SQL:** create a free-offer database; under *Networking* allow public access. Render's free
+   plan has no fixed outbound IPs, so the demo allows all IPv4 addresses and relies on the SQL login +
+   TLS (a production setup would use private networking).
+3. **Render:** New → Blueprint → this repo. Paste `deploy/render.env` (with the Azure values filled in)
+   into the service's Environment.
+4. **Vercel:** New Project → this repo, *Root Directory* `client`, environment variable
+   `API_URL=https://<service>.onrender.com`. Then set `CORS_ORIGINS=["https://<app>.vercel.app"]` on Render.
+5. Agent → hosted server, then send events as usual:
+   ```powershell
+   cd agent; $env:AGENT_ENV_FILE="../deploy/agent.cloud.env"; uv run uvicorn agent.main:create_app --factory --port 8100
+   uv run --no-project python tools/simulator.py --title "Hello from the field"
+   ```
+
+The hosted demo's passwords differ from the local defaults and are shared privately, not in this README.
+
 ## Troubleshooting
 
 * **`uv` not found** right after installing → open a new terminal (PATH was updated).
