@@ -29,7 +29,7 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:4200"]
 
-    # Demo accounts seeded on first start (app.cli seed). Hosted deployments set their own values.
+    # Demo accounts seeded on first start (app.cli seed).
     demo_password_dispatcher: SecretStr = SecretStr("Dispatch123!")
     demo_password_technician: SecretStr = SecretStr("Tech123!")
 

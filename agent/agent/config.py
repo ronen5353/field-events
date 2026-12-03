@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    # AGENT_ENV_FILE lets the same agent target another server (e.g. deploy/agent.cloud.env -> the hosted one).
+    # AGENT_ENV_FILE lets the same agent target another server (e.g. a staging .env file).
     model_config = SettingsConfigDict(env_file=os.environ.get("AGENT_ENV_FILE", ".env"),
                                       env_file_encoding="utf-8", extra="ignore")
 

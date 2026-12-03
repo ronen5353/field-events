@@ -222,6 +222,7 @@ def _ingest_and_assign(client, disp, tech_id) -> str:
     r = client.post(f"/api/events/{ev['event_id']}/actions", headers=hdr(disp),
                     json={"action": "assign", "technician_id": tech_id})
     assert r.status_code == 200, r.text
+    drain(client)  # deliver the setup's notifications now, so they cannot reach sockets the test opens next
     return ev["event_id"]
 
 

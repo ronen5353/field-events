@@ -1,17 +1,82 @@
 # Field Event Management System
 
 Realtime management of field events: **sources → Agent → Server → SQL Server → Dispatcher / Technician**.
+Home assignment: Software Developer, level D. Stack: **Python 3.13 (FastAPI) · SQL Server 2022 ·
+Angular 22 (PWA) · WebSocket + Web Push**.
 
-* Architecture, decisions and trade-offs: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**
-* Stack: Python 3.13 (FastAPI) · SQL Server 2022 · Angular 22 (PWA) · WebSocket + Web Push
+## Documents
+
+| Document | What it contains |
+|---|---|
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | The architecture document: diagrams, every component, the Agent in detail, state machine, data model (ERD), security, behaviour when a component is down, trade-offs and rejected alternatives, the Offline bonus, use of AI |
+| **[docs/Field-Events-Architecture-HE.pdf](docs/Field-Events-Architecture-HE.pdf)** | The same design in Hebrew (PDF, 16 pages): decisions, diagrams, implementation summary and how to run the demo |
+| This README | How to run, the demo flow, tests, and where each requirement of the assignment is implemented |
+| Swagger UI | http://localhost:8000/docs once the server runs (the full API; log in with **Authorize**) |
+
+## The assignment at a glance
+
+### Required deliverables (section 7)
+
+| Deliverable | Status | Where |
+|---|---|---|
+| A. Architecture document | Done | `docs/ARCHITECTURE.md` (English), `docs/Field-Events-Architecture-HE.pdf` (Hebrew) |
+| B. Full E2E flow: source → Agent → Server → DB → dispatcher realtime alert | Implemented and tested | [Demo](#demo-the-required-end-to-end-flow), steps 1–5 |
+| C. Skeleton for the rest of the system | Done; most of it is implemented beyond a skeleton | [Implemented vs skeleton](#implemented-vs-skeleton) |
+| Organised Git repository | Done | [Repository layout](#repository-layout) |
+| README with run instructions | Done | this file |
+| All projects build and run without errors | Done | Docker Compose, or three local processes |
+| At least unit tests for the State Machine | Done: full transition matrix; 238 tests in total | [Tests](#tests) |
+| Bonus: Offline mode (theory only) | Done | ARCHITECTURE §10 |
+
+### Requirements → implementation
+
+| Requirement (assignment section) | How it is met | Code / doc |
+|---|---|---|
+| **Agent**: standalone service running continuously (2A) | FastAPI + asyncio service: an HTTP ingest endpoint for push sources, supervised polling source plugins, a background forwarder | `agent/agent/main.py`, ARCH §3 |
+| How the agent is exposed to sources | `POST /ingest/{source_id}` for webhooks; polling plugins for SCADA, simulated sensor, MQTT (stub) | `agent/agent/sources/`, ARCH §3.1 |
+| Agent → server channel, and why | HTTPS REST + agent bearer token; at-least-once delivery with an idempotent server (deterministic `event_id`) | `agent/agent/forwarder.py`, ARCH §2 |
+| At least two alternatives for the agent | .NET Worker Service, Node.js, an off-the-shelf collector (Fluent Bit / NiFi); for the channel: gRPC, a message broker, WebSocket | ARCH §2 |
+| Authenticating each source | Per-source HMAC-SHA256 over timestamp + body, replay window, constant-time compare, identical 401s | `agent/agent/security.py`, ARCH §3.3 |
+| Server unavailable: no event is lost | Durable SQLite outbox (WAL, `synchronous=FULL`) written before the 202; retry with backoff + jitter; dead letter for rejected events | `agent/agent/outbox.py`, ARCH §3.4 |
+| Adding a new source easily | Same format: one entry in `sources.json`. New format: one small adapter class registered by name | `agent/agent/sources/`, ARCH §3.2 |
+| **Server**: state machine per event (2B, 5) | Transition table `(status, action) → (new status, roles)`; anything not in it → 409; each change stored with time and user | `server/app/domain/state_machine.py`, ARCH §4 |
+| Permissions, server-side (2B, 6) | JWT + role checks in API dependencies **and** ownership checks in the domain; technician queries filtered in SQL | `server/app/api/deps.py`, `server/app/application/event_service.py` |
+| Notify the technician on assignment, online or not | WebSocket if connected, otherwise Web Push, decided at delivery time; transactional notification outbox | `server/app/infrastructure/notification_hub.py`, ARCH §5 |
+| Technicians with online/offline status in realtime | Presence = open WebSocket connections; changes pushed to dispatchers | `server/app/infrastructure/realtime/connection_manager.py` |
+| Events assigned to each technician | Dispatcher dashboard per technician; the technician's "My events" | `client/src/app/features/` |
+| Transfer between technicians, both sides updated | `transfer` action; old technician, new technician and dispatchers are notified | `server/app/application/event_service.py` (`perform_action`) |
+| All data and history in the DB | SQL Server via SQLAlchemy + Alembic: events, status history, notes, assignment requests, push subscriptions, notification outbox | `server/app/infrastructure/db/`, ARCH §7 (ERD) |
+| **UI**: a separate interface per user type, realtime (2C, 3) | Dispatcher dashboard and technician screens, role route guards, live updates and toasts | `client/src/app/` |
+| Dispatcher: all active events, alert on every new one even with the browser closed | `event.created` over WebSocket; Web Push with a deep link when offline | `features/dispatcher/dashboard.ts`, [Demo](#demo-the-required-end-to-end-flow) |
+| Dispatcher: assign, transfer, close, set priority; alerted on technician updates | Event detail screen; technician status changes and notes notify dispatchers | `features/events/event-detail.ts` |
+| Technician: only own events, status updates, request a free event, notes | Server-side filtering; `start / request_info / resume / resolve`; "Request" on available events; notes | `features/technician/my-events.ts`, `features/events/event-detail.ts` |
+| Realtime: online vs. browser closed (4) | WebSocket when connected; Web Push (VAPID) through the Angular service worker when not; clicking opens the event | ARCH §5 |
+| How the server knows each user's mode; switching modes; storing subscriptions | Registry of open sockets; channel chosen per notification at delivery; `push_subscriptions` table per user and device | ARCH §5.1 |
+| Status history shown in the UI (5) | History timeline on the event detail screen | `features/events/event-detail.ts` |
+| Encryption on all channels (6) | Designed per hop: TLS everywhere, encrypted Web Push payloads (RFC 8291), `Encrypt=yes` to SQL Server. The local demo runs on `localhost` | ARCH §6 |
+
+### Implemented vs skeleton
+
+The assignment requires one flow end-to-end and a skeleton for the rest. Most of the rest was
+implemented and tested anyway, because it reuses the same infrastructure:
+
+| Implemented and tested | Skeleton / design only |
+|---|---|
+| Source → agent (HMAC) → outbox → server → DB → dispatcher realtime + Web Push with deep link | MQTT source (`mqtt_stub.py`: interface + documented plan) |
+| State machine + history + server-side authorization | Multi-instance realtime (Redis backplane, ARCH §5.2) |
+| Assign / transfer / status changes / notes / priority, with notifications | Technician Offline mode (bonus, ARCH §10) |
+| Presence dashboard; technician requests for free events | Production hardening listed in ARCH §6 (OIDC, rate limiting, secrets vault) |
+
+## Repository layout
 
 ```
-contracts/   shared wire contract (EventEnvelope)
+contracts/   shared wire contract (EventEnvelope), used by agent and server
 agent/       event collection agent  (port 8100)
 server/      central server          (port 8000, Swagger at /docs)
+             app/domain → app/application → app/infrastructure + app/api  (layered, ports as Protocols)
 client/      Angular UI              (port 4200)
 tools/       dev_setup.py (secrets), simulator.py (external source)
-docs/        ARCHITECTURE.md
+docs/        ARCHITECTURE.md, Field-Events-Architecture-HE.pdf
 ```
 
 ## Prerequisites
@@ -114,38 +179,6 @@ cd client; npx ng test --watch=false   # 22 tests: realtime reconnect/resync, au
 The server API tests run on in-memory SQLite and include the notification routing: an online
 dispatcher receives `event.created` over the WebSocket; an offline one gets a Web Push with the deep
 link; expired subscriptions are removed.
-
-## Hosted demo (free tiers)
-
-| Part | Where | Notes |
-|---|---|---|
-| UI | Vercel (`client/vercel.json`) | static Angular build; the server address is baked in at build time (`API_URL`) |
-| Server | Render free web service (`render.yaml`, `server/Dockerfile`) | sleeps after 15 min idle - the first request takes ~50 s to wake it |
-| Database | Azure SQL Database (free offer) | real SQL Server; created once in the portal, the app only migrates it (`DB_INIT_MODE=migrate`) |
-| Agent | your machine | the agent belongs next to the sources; it forwards to the hosted server |
-
-Running the agent locally against the hosted server is the intended topology (agent on site, server in
-the cloud). It also shows the outbox at work: while the free server is waking up, events wait in the
-agent's outbox and are delivered once it answers.
-
-Setup (one time):
-
-1. `cd server; uv run python ../tools/gen_deploy_env.py` → writes the git-ignored `deploy/render.env`
-   (secrets + demo passwords) and `deploy/agent.cloud.env`.
-2. **Azure SQL:** create a free-offer database; under *Networking* allow public access. Render's free
-   plan has no fixed outbound IPs, so the demo allows all IPv4 addresses and relies on the SQL login +
-   TLS (a production setup would use private networking).
-3. **Render:** New → Blueprint → this repo. Paste `deploy/render.env` (with the Azure values filled in)
-   into the service's Environment.
-4. **Vercel:** New Project → this repo, *Root Directory* `client`, environment variable
-   `API_URL=https://<service>.onrender.com`. Then set `CORS_ORIGINS=["https://<app>.vercel.app"]` on Render.
-5. Agent → hosted server, then send events as usual:
-   ```powershell
-   cd agent; $env:AGENT_ENV_FILE="../deploy/agent.cloud.env"; uv run uvicorn agent.main:create_app --factory --port 8100
-   uv run --no-project python tools/simulator.py --title "Hello from the field"
-   ```
-
-The hosted demo's passwords differ from the local defaults and are shared privately, not in this README.
 
 ## Troubleshooting
 

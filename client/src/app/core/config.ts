@@ -1,5 +1,5 @@
-// Backend address. Local runs use the default; a hosted build injects its own at build time:
-//   ng build --define "__API_URL__='https://<server-host>'"   (see the "build:vercel" npm script)
+// Backend address. Local runs use the default; another environment injects its own at build time:
+//   ng build --define "__API_URL__='https://<server-host>'"
 // WebSocket URL is derived from it: http -> ws, https -> wss.
 declare const __API_URL__: string | undefined;
 

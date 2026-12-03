@@ -1,11 +1,8 @@
 """Dev/ops commands.
 
     uv run python -m app.cli init      # local dev: create database (if missing) + migrations + demo users
-    uv run python -m app.cli migrate   # hosted (Azure SQL): migrations + demo users, NEVER creates a database
+    uv run python -m app.cli migrate   # existing (DBA-provisioned) database: migrations + demo users, never CREATE DATABASE
     uv run python -m app.cli seed      # demo users only
-
-`migrate` exists because on Azure SQL a CREATE DATABASE from master creates a new (billable) database;
-the hosted database is created once in the portal, and the app only migrates it.
 """
 
 import sys
@@ -18,9 +15,8 @@ from app.infrastructure.db.orm import UserRow
 from app.infrastructure.db.session import build_engine, build_session_factory
 from app.infrastructure.security import hash_password
 
-# Demo accounts. Local defaults are documented in the README; a hosted deployment overrides the
-# passwords with DEMO_PASSWORD_DISPATCHER / DEMO_PASSWORD_TECHNICIAN so the public README does not
-# reveal them. A real deployment provisions users through the identity provider instead.
+# Demo accounts (passwords documented in the README, overridable with DEMO_PASSWORD_DISPATCHER /
+# DEMO_PASSWORD_TECHNICIAN). A real deployment provisions users through the identity provider instead.
 DEMO_USERS = [
     ("dispatcher", "Dana Dispatcher", Role.DISPATCHER),
     ("tech1", "Tom Technician", Role.TECHNICIAN),
